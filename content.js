@@ -293,7 +293,7 @@
     if (hadMistake) stats.wordsWithMistake++;
   }
 
-  async function runTyping(rawText, options) {
+  async function runTypingInner(rawText, options) {
     stopRequested = false;
     const el = document.activeElement;
 
@@ -306,10 +306,10 @@
       return result;
     }
 
-    // Give the popup a moment to actually finish closing before the first
-    // keystroke appears, so typing never visibly starts while it's still
-    // on screen.
-    await sleep(400);
+    // Short pause before the first keystroke. Re-focus the field, since the
+    // user just clicked in the side panel and the page may have lost focus.
+    try { el.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+    await sleep(150);
     if (stopRequested) return { stopped: true };
 
     const {
@@ -385,6 +385,157 @@
     try { chrome.storage.local.set({ humanTyperLastResult: result }); } catch (e) { /* ignore */ }
     return result;
   }
+
+
+  // ===================================================================
+  // On-page "Type" button — floats next to a focused single-line input or
+  // textarea and starts typing using the text + settings saved in the
+  // side panel. Click again while typing to Stop.
+  // ===================================================================
+  let isTyping = false;
+  let btnHost = null;
+  let btnEl = null;
+  let currentField = null;
+
+  async function runTyping(rawText, options) {
+    isTyping = true;
+    updateButtonLabel();
+    try {
+      return await runTypingInner(rawText, options);
+    } finally {
+      isTyping = false;
+      updateButtonLabel();
+      if (currentField && document.activeElement !== currentField) hideButton();
+    }
+  }
+
+  function isLineOrTextarea(el) {
+    if (!el || !el.tagName || el.disabled || el.readOnly) return false;
+    if (el.tagName === 'TEXTAREA') return true;
+    if (el.tagName === 'INPUT') {
+      const type = (el.type || 'text').toLowerCase();
+      return ['text', 'search', 'email', 'url', 'tel'].includes(type);
+    }
+    return false;
+  }
+
+  function readSavedState(cb) {
+    try {
+      chrome.storage.local.get(['humanTyperState'], (r) => cb((r && r.humanTyperState) || {}));
+    } catch (e) {
+      cb({}); // extension was reloaded; refresh the page
+    }
+  }
+
+  function buildOptions(st) {
+    const num = (v, d) => { const n = parseFloat(v); return Number.isFinite(n) ? n : d; };
+    const charDelayMin = num(st.charDelayMin, 120);
+    const wordDelayMin = num(st.wordDelayMin, 150);
+    return {
+      accuracy: num(st.accuracy, 95),
+      tolerance: num(st.tolerance, 1),
+      charDelayMin,
+      charDelayMax: Math.max(charDelayMin, num(st.charDelayMax, 180)),
+      wordDelayMin,
+      wordDelayMax: Math.max(wordDelayMin, num(st.wordDelayMax, 240)),
+      deletionMode: st.deletionMode || 'mixed',
+      ctrlBackspaceChance: num(st.ctrlBackspaceChance, 50),
+      keyboardMode: st.keyboardMode || 'us',
+    };
+  }
+
+  function ensureButton() {
+    if (btnHost) return;
+    btnHost = document.createElement('div');
+    btnHost.style.cssText = 'all:initial;position:fixed;z-index:2147483647;display:none;';
+    const root = btnHost.attachShadow({ mode: 'open' });
+    root.innerHTML =
+      '<style>' +
+      'button{font:600 12px -apple-system,"Segoe UI",Roboto,sans-serif;background:#3c5adc;color:#fff;' +
+      'border:none;border-radius:999px;padding:4px 10px;cursor:pointer;white-space:nowrap;' +
+      'box-shadow:0 2px 6px rgba(0,0,0,.3);}' +
+      'button:hover{background:#2f49b8}' +
+      'button.stop{background:#d93025}' +
+      '</style><button type="button">\u2328 Type</button>';
+    btnEl = root.querySelector('button');
+    // Keep focus in the field when the button is pressed.
+    btnEl.addEventListener('mousedown', (e) => e.preventDefault());
+    btnEl.addEventListener('click', onButtonClick);
+    document.documentElement.appendChild(btnHost);
+  }
+
+  function updateButtonLabel() {
+    if (!btnEl) return;
+    btnEl.textContent = isTyping ? '\u25A0 Stop' : '\u2328 Type';
+    btnEl.classList.toggle('stop', isTyping);
+    positionButton();
+  }
+
+  function positionButton() {
+    if (!btnHost || !currentField) return;
+    const r = currentField.getBoundingClientRect();
+    const bw = btnHost.offsetWidth || 64;
+    const bh = btnHost.offsetHeight || 24;
+    let top = r.top - bh - 2;
+    if (top < 2) top = Math.min(r.bottom + 2, window.innerHeight - bh - 2);
+    const left = Math.min(Math.max(2, r.right - bw), window.innerWidth - bw - 2);
+    btnHost.style.top = top + 'px';
+    btnHost.style.left = left + 'px';
+  }
+
+  function showButton(field) {
+    ensureButton();
+    currentField = field;
+    btnHost.style.display = 'block';
+    updateButtonLabel();
+  }
+
+  function hideButton() {
+    if (btnHost) btnHost.style.display = 'none';
+    currentField = null;
+  }
+
+  function flashButton(msg) {
+    if (!btnEl) return;
+    btnEl.textContent = msg;
+    positionButton();
+    setTimeout(updateButtonLabel, 2500);
+  }
+
+  function onButtonClick() {
+    if (isTyping) {
+      stopRequested = true;
+      return;
+    }
+    readSavedState((st) => {
+      if (!st.text) {
+        flashButton('Paste text in the side panel first');
+        return;
+      }
+      runTyping(st.text, buildOptions(st));
+    });
+  }
+
+  document.addEventListener('focusin', (e) => {
+    const target = e.composedPath ? e.composedPath()[0] : e.target;
+    if (!isLineOrTextarea(target)) {
+      if (!isTyping) hideButton();
+      return;
+    }
+    readSavedState((st) => {
+      if (st.showButton === false) { hideButton(); return; }
+      showButton(target);
+    });
+  }, true);
+
+  document.addEventListener('focusout', () => {
+    setTimeout(() => {
+      if (!isTyping && currentField && document.activeElement !== currentField) hideButton();
+    }, 150);
+  }, true);
+
+  window.addEventListener('scroll', positionButton, true);
+  window.addEventListener('resize', positionButton);
 
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (msg.action === 'startTyping') {

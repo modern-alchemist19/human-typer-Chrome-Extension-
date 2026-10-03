@@ -1,15 +1,41 @@
 {
   "manifest_version": 3,
   "name": "Human Typing Emulator",
-  "version": "1.0.0",
-  "description": "Types your text into the focused field with realistic, keyboard-adjacent typos, hitting a configurable final accuracy (default 95% \u00b1 1%).",
-  "permissions": ["activeTab", "scripting", "storage"],
+  "version": "1.2.0",
+  "description": "Types your text into the focused field with realistic, keyboard-adjacent typos and self-correction. Lives in the browser side panel.",
+  "minimum_chrome_version": "114",
+  "permissions": [
+    "activeTab",
+    "scripting",
+    "storage",
+    "sidePanel"
+  ],
+  "background": {
+    "service_worker": "background.js"
+  },
+  "side_panel": {
+    "default_path": "popup.html"
+  },
   "action": {
-    "default_popup": "popup.html"
+    "default_title": "Open Human Typing Emulator"
   },
   "icons": {
     "16": "icon16.png",
     "48": "icon48.png",
     "128": "icon128.png"
-  }
+  },
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "<all_urls>"
+      ],
+      "js": [
+        "content.js"
+      ],
+      "run_at": "document_idle"
+    }
+  ]
 }

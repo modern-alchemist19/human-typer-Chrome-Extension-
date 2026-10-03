@@ -3,6 +3,7 @@ const startBtn = document.getElementById('startBtn');
 const stopBtn = document.getElementById('stopBtn');
 
 const STORAGE_KEY = 'humanTyperState';
+let typingTabId = null; // tab the current run was started on
 
 // Every field that should be remembered between popup opens, with how to
 // read/write its value.
@@ -17,6 +18,7 @@ const FIELDS = [
   { id: 'charDelayMax', prop: 'value' },
   { id: 'wordDelayMin', prop: 'value' },
   { id: 'wordDelayMax', prop: 'value' },
+  { id: 'showButton', prop: 'checked' },
 ];
 
 function setStatus(msg) {
@@ -71,6 +73,14 @@ for (const { id } of FIELDS) {
 
 loadState();
 loadLastResult();
+
+// The side panel stays open, so react live when a run finishes.
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area !== 'local' || !changes.humanTyperLastResult) return;
+  const last = changes.humanTyperLastResult.newValue;
+  if (last) setStatus(formatResult(last));
+  startBtn.disabled = false;
+});
 
 function formatResult(response) {
   if (response.error) return 'Last run error: ' + response.error;
@@ -128,12 +138,14 @@ startBtn.addEventListener('click', async () => {
       files: ['content.js']
     });
   } catch (e) {
-    setStatus('Could not inject into this page (chrome:// pages and the Web Store are blocked by Chrome).');
+    setStatus('Could not inject into this page: ' + (e && e.message ? e.message : e) +
+      '\n(chrome:// pages, the Web Store and the PDF viewer are blocked by Chrome.)');
     return;
   }
 
+  typingTabId = tab.id;
   startBtn.disabled = true;
-  setStatus('Starting...');
+  setStatus('Typing... (click Stop to cancel)');
 
   chrome.tabs.sendMessage(
     tab.id,
@@ -149,16 +161,16 @@ startBtn.addEventListener('click', async () => {
     }
   );
 
-  // Typing runs independently in the content script (tied to the tab, not
-  // the popup), so it's safe to close the popup right away instead of
-  // waiting for it to finish.
-  window.close();
 });
 
 stopBtn.addEventListener('click', async () => {
-  const tab = await getActiveTab();
-  if (!tab || !tab.id) return;
-  chrome.tabs.sendMessage(tab.id, { action: 'stopTyping' }, () => {
+  let tabId = typingTabId;
+  if (tabId == null) {
+    const tab = await getActiveTab();
+    if (!tab || !tab.id) return;
+    tabId = tab.id;
+  }
+  chrome.tabs.sendMessage(tabId, { action: 'stopTyping' }, () => {
     if (chrome.runtime.lastError) { /* content script not present, ignore */ }
     setStatus('Stopped.');
     startBtn.disabled = false;
