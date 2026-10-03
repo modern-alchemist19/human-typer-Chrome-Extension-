@@ -1,0 +1,176 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Human Typing Emulator</title>
+<style>
+  body {
+    width: 360px;
+    font-family: -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: 12px;
+    background: #f7f8fb;
+    color: #1c1e21;
+  }
+  h1 {
+    font-size: 15px;
+    margin: 0 0 10px;
+  }
+  textarea {
+    width: 100%;
+    height: 90px;
+    box-sizing: border-box;
+    resize: vertical;
+    font-size: 13px;
+    padding: 6px;
+    border: 1px solid #ccd0d5;
+    border-radius: 6px;
+  }
+  .row {
+    display: flex;
+    gap: 8px;
+    margin-top: 8px;
+  }
+  .row > div {
+    flex: 1;
+  }
+  label {
+    display: block;
+    font-size: 11px;
+    color: #555;
+    margin-bottom: 2px;
+  }
+  input[type="number"], select {
+    width: 100%;
+    box-sizing: border-box;
+    padding: 4px 6px;
+    border: 1px solid #ccd0d5;
+    border-radius: 6px;
+    font-size: 13px;
+    background: white;
+  }
+  .section-label {
+    font-size: 11px;
+    font-weight: 600;
+    color: #666;
+    margin-top: 12px;
+    margin-bottom: 2px;
+    text-transform: uppercase;
+    letter-spacing: 0.02em;
+  }
+  .buttons {
+    display: flex;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  button {
+    flex: 1;
+    padding: 8px;
+    border: none;
+    border-radius: 6px;
+    font-size: 13px;
+    cursor: pointer;
+  }
+  #startBtn {
+    background: #3c5adc;
+    color: white;
+  }
+  #startBtn:disabled {
+    background: #a9b3e6;
+    cursor: default;
+  }
+  #stopBtn {
+    background: #e4e6eb;
+    color: #1c1e21;
+  }
+  #status {
+    margin-top: 10px;
+    font-size: 12px;
+    color: #444;
+    min-height: 34px;
+    white-space: pre-line;
+  }
+  .hint {
+    font-size: 11px;
+    color: #888;
+    margin-top: 6px;
+  }
+</style>
+</head>
+<body>
+  <h1>Human Typing Emulator</h1>
+  <textarea id="text" placeholder="Paste the text you want typed into the page's focused field..."></textarea>
+
+  <div class="section-label">Language / keyboard</div>
+  <div class="row">
+    <div>
+      <label>Keyboard layout</label>
+      <select id="keyboardMode">
+        <option value="us" selected>US keyboard (convert á é í ó ú ñ ¿ ¡)</option>
+        <option value="es">Spanish (Latin America) — type accents natively</option>
+      </select>
+    </div>
+  </div>
+
+  <div class="section-label">Accuracy (first attempt, before self-correction)</div>
+  <div class="row">
+    <div>
+      <label>Target accuracy (%)</label>
+      <input type="number" id="accuracy" value="95" min="50" max="100" step="0.1">
+    </div>
+    <div>
+      <label>Tolerance (± %)</label>
+      <input type="number" id="tolerance" value="1" min="0" max="20" step="0.1">
+    </div>
+  </div>
+
+  <div class="section-label">Mistake correction</div>
+  <div class="row">
+    <div>
+      <label>Deletion style</label>
+      <select id="deletionMode">
+        <option value="ctrlBackspace">Ctrl+Backspace (delete whole word, retype)</option>
+        <option value="backspace">Backspace only (delete back to the mistake)</option>
+        <option value="mixed" selected>Mixed (randomly use both)</option>
+      </select>
+    </div>
+  </div>
+  <div class="row" id="mixRow">
+    <div>
+      <label>Ctrl+Backspace used (% of corrections)</label>
+      <input type="number" id="ctrlBackspaceChance" value="50" min="0" max="100" step="5">
+    </div>
+  </div>
+
+  <div class="section-label">Timing</div>
+  <div class="row">
+    <div>
+      <label>Keystroke delay min (ms)</label>
+      <input type="number" id="charDelayMin" value="120" min="1" max="2000" step="5">
+    </div>
+    <div>
+      <label>Keystroke delay max (ms)</label>
+      <input type="number" id="charDelayMax" value="180" min="1" max="3000" step="5">
+    </div>
+  </div>
+  <div class="row">
+    <div>
+      <label>Word-gap delay min (ms)</label>
+      <input type="number" id="wordDelayMin" value="150" min="1" max="3000" step="5">
+    </div>
+    <div>
+      <label>Word-gap delay max (ms)</label>
+      <input type="number" id="wordDelayMax" value="240" min="1" max="4000" step="5">
+    </div>
+  </div>
+
+  <div class="buttons">
+    <button id="startBtn">Start Typing</button>
+    <button id="stopBtn">Stop</button>
+  </div>
+
+  <div class="hint">Click into the text field on the page first (so it's focused), then hit Start. Closing this popup is fine — typing continues on the page.</div>
+  <div id="status"></div>
+
+  <script src="popup.js"></script>
+</body>
+</html>
