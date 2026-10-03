@@ -19,6 +19,15 @@ const FIELDS = [
   { id: 'wordDelayMin', prop: 'value' },
   { id: 'wordDelayMax', prop: 'value' },
   { id: 'showButton', prop: 'checked' },
+  { id: 'lineBreakMin', prop: 'value' },
+  { id: 'lineBreakMax', prop: 'value' },
+  { id: 'lineBreakFullWords', prop: 'value' },
+  { id: 'longEveryMin', prop: 'value' },
+  { id: 'longEveryMax', prop: 'value' },
+  { id: 'longPauseMin', prop: 'value' },
+  { id: 'longPauseMax', prop: 'value' },
+  { id: 'punctPauseMin', prop: 'value' },
+  { id: 'punctPauseMax', prop: 'value' },
 ];
 
 function setStatus(msg) {
@@ -113,15 +122,36 @@ startBtn.addEventListener('click', async () => {
   const accuracy = parseFloat(document.getElementById('accuracy').value) || 95;
   const tolerance = parseFloat(document.getElementById('tolerance').value) || 0;
 
-  const charDelayMin = parseInt(document.getElementById('charDelayMin').value, 10) || 120;
-  const charDelayMax = Math.max(charDelayMin, parseInt(document.getElementById('charDelayMax').value, 10) || 180);
+  const charDelayMin = parseInt(document.getElementById('charDelayMin').value, 10) || 70;
+  const charDelayMax = Math.max(charDelayMin, parseInt(document.getElementById('charDelayMax').value, 10) || 120);
 
-  const wordDelayMin = parseInt(document.getElementById('wordDelayMin').value, 10) || 150;
-  const wordDelayMax = Math.max(wordDelayMin, parseInt(document.getElementById('wordDelayMax').value, 10) || 240);
+  const wordDelayMin = parseInt(document.getElementById('wordDelayMin').value, 10) || 120;
+  const wordDelayMax = Math.max(wordDelayMin, parseInt(document.getElementById('wordDelayMax').value, 10) || 200);
 
   const deletionMode = document.getElementById('deletionMode').value;
   const ctrlBackspaceChance = parseFloat(document.getElementById('ctrlBackspaceChance').value) || 50;
   const keyboardMode = document.getElementById('keyboardMode').value;
+
+  // Break settings (0 is a valid value = pause off, so don't use `|| default`).
+  const num = (id, d) => {
+    const v = parseFloat(document.getElementById(id).value);
+    return Number.isFinite(v) && v >= 0 ? v : d;
+  };
+  const lineBreakMin = num('lineBreakMin', 0.5);
+  const longEveryMin = Math.max(1, Math.round(num('longEveryMin', 25)));
+  const longPauseMin = num('longPauseMin', 5);
+  const punctPauseMin = num('punctPauseMin', 0.5);
+  const breakOptions = {
+    lineBreakMin,
+    lineBreakMax: Math.max(lineBreakMin, num('lineBreakMax', 3)),
+    lineBreakFullWords: Math.max(1, Math.round(num('lineBreakFullWords', 25))),
+    longEveryMin,
+    longEveryMax: Math.max(longEveryMin, Math.round(num('longEveryMax', 40))),
+    longPauseMin,
+    longPauseMax: Math.max(longPauseMin, num('longPauseMax', 30)),
+    punctPauseMin,
+    punctPauseMax: Math.max(punctPauseMin, num('punctPauseMax', 1.2)),
+  };
 
   saveState();
 
@@ -157,6 +187,7 @@ startBtn.addEventListener('click', async () => {
         charDelayMin, charDelayMax,
         wordDelayMin, wordDelayMax,
         deletionMode, ctrlBackspaceChance, keyboardMode,
+        ...breakOptions,
       }
     }
   );
@@ -176,3 +207,107 @@ stopBtn.addEventListener('click', async () => {
     startBtn.disabled = false;
   });
 });
+
+
+// ---------------------------------------------------------------------
+// Paste-from-clipboard button
+// ---------------------------------------------------------------------
+const pasteBtn = document.getElementById('pasteBtn');
+const textEl = document.getElementById('text');
+
+pasteBtn.addEventListener('click', async () => {
+  let clip = '';
+  try {
+    clip = await navigator.clipboard.readText();
+  } catch (e) {
+    // Fallback: native paste into the textarea
+    textEl.focus();
+    textEl.select();
+    if (document.execCommand('paste')) {
+      textEl.dispatchEvent(new Event('input', { bubbles: true }));
+      setStatus('Pasted from clipboard.');
+    } else {
+      setStatus('Could not read the clipboard: ' + (e && e.message ? e.message : e));
+    }
+    return;
+  }
+  if (!clip) {
+    setStatus('Clipboard is empty.');
+    return;
+  }
+  textEl.value = clip;
+  textEl.dispatchEvent(new Event('input', { bubbles: true })); // triggers auto-save
+  setStatus('Pasted ' + clip.length + ' characters from the clipboard.');
+});
+
+// ---------------------------------------------------------------------
+// Working-status lamp: blinks every 500 ms while the page is typing
+// ---------------------------------------------------------------------
+const lampEl = document.getElementById('lamp');
+const lampTextEl = document.getElementById('lampText');
+let liveStatus = null;
+let lampOn = false;
+
+function loadLiveStatus() {
+  chrome.storage.local.get(['humanTyperStatus'], (r) => { liveStatus = r.humanTyperStatus || null; });
+}
+loadLiveStatus();
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.humanTyperStatus) {
+    liveStatus = changes.humanTyperStatus.newValue || null;
+  }
+});
+
+setInterval(() => {
+  const fresh = liveStatus && liveStatus.running && (Date.now() - liveStatus.updatedAt) < 3500;
+  if (!fresh) {
+    lampOn = false;
+    lampEl.className = 'lamp';
+    lampTextEl.textContent = 'Idle';
+    return;
+  }
+  lampOn = !lampOn; // the "click" — toggles every 500 ms
+  const paused = liveStatus.phase === 'word' || liveStatus.phase === 'line';
+  lampEl.className = 'lamp' + (lampOn ? (paused ? ' pause' : ' typing') : '');
+  const secs = liveStatus.until ? Math.max(0, Math.ceil((liveStatus.until - Date.now()) / 1000)) : 0;
+  const totalTxt = liveStatus.total ? ' (of ' + (liveStatus.total / 1000).toFixed(1) + 's)' : '';
+  if (liveStatus.phase === 'word') lampTextEl.textContent = 'Long pause — ' + secs + 's left' + totalTxt;
+  else if (liveStatus.phase === 'line') lampTextEl.textContent = 'Line-break wait — ' + secs + 's left' + totalTxt;
+  else lampTextEl.textContent = 'Typing…';
+}, 500);
+
+
+// ---------------------------------------------------------------------
+// Pause details: word counts + pause lengths
+// ---------------------------------------------------------------------
+const infoLineEl = document.getElementById('infoLine');
+const infoLongEl = document.getElementById('infoLong');
+const infoNextEl = document.getElementById('infoNext');
+
+function fmtSec(ms) { return (ms / 1000).toFixed(1) + ' s'; }
+function plural(n, word) { return n + ' ' + word + (n === 1 ? '' : 's'); }
+
+function renderPauseInfo() {
+  const st = liveStatus || {};
+  const inLine = st.running && st.phase === 'line';
+  const inLong = st.running && st.phase === 'word';
+
+  infoLineEl.textContent = st.lastLine
+    ? 'last sentence ' + plural(st.lastLine.words, 'word') + ' → ' + fmtSec(st.lastLine.ms) + (inLine ? ' (now)' : '')
+    : '—';
+  infoLongEl.textContent = st.lastLong
+    ? 'after ' + plural(st.lastLong.words, 'word') + ' → ' + fmtSec(st.lastLong.ms) + (inLong ? ' (now)' : '')
+    : '—';
+  if (!st.progress) {
+    infoNextEl.textContent = '—';
+  } else if (st.progress.done >= st.progress.target) {
+    infoNextEl.textContent = st.progress.done + ' / ' + plural(st.progress.target, 'word') +
+      ' reached — pausing at the next line break or symbol';
+  } else {
+    infoNextEl.textContent = st.progress.done + ' / ' + plural(st.progress.target, 'word') +
+      ' (in ' + (st.progress.target - st.progress.done) + ')';
+  }
+}
+setInterval(renderPauseInfo, 500);
+renderPauseInfo();

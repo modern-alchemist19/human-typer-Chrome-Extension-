@@ -83,6 +83,94 @@
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
 
+  // ---- Live status (read by the side panel to drive the blinking lamp) ----
+  let statusState = { running: false, phase: 'idle', until: 0 };
+  let heartbeat = null;
+
+  function publishStatus() {
+    try {
+      chrome.storage.local.set({
+        humanTyperStatus: Object.assign({}, statusState, { updatedAt: Date.now() }),
+      });
+    } catch (e) { /* extension reloaded; ignore */ }
+  }
+  function setPhase(phase, durationMs) {
+    statusState.phase = phase;                       // 'typing' | 'word' | 'line' | 'idle'
+    statusState.until = durationMs ? Date.now() + durationMs : 0;
+    statusState.total = durationMs || 0;
+    publishStatus();
+  }
+  function startStatus() {
+    statusState.running = true;
+    statusState.lastLine = null;   // {words, ms} of the most recent line-break pause
+    statusState.lastLong = null;   // {words, ms} of the most recent long pause
+    statusState.progress = null;   // {done, target} words toward the next long pause
+    setPhase('typing');
+    clearInterval(heartbeat);
+    heartbeat = setInterval(publishStatus, 1000);    // keeps the panel's lamp "fresh"
+  }
+  function endStatus() {
+    clearInterval(heartbeat);
+    heartbeat = null;
+    statusState.running = false;
+    setPhase('idle');
+  }
+  // Long pause that Stop can interrupt immediately.
+  async function pauseFor(phase, ms) {
+    setPhase(phase, ms);
+    const end = Date.now() + ms;
+    while (!stopRequested && Date.now() < end) {
+      await sleep(Math.min(200, Math.max(0, end - Date.now())));
+    }
+    if (!stopRequested) setPhase('typing');
+  }
+
+  // ---- Configurable breaks (seconds / words; set from the side panel) ----
+  const BREAK_DEFAULTS = {
+    lineMinS: 0.5, lineMaxS: 3, lineFullWords: 25,
+    everyMin: 25, everyMax: 40,
+    longMinS: 5, longMaxS: 30,
+    punctMinS: 0.5, punctMaxS: 1.2,
+  };
+  let brk = Object.assign({}, BREAK_DEFAULTS);
+
+  function readBreakOptions(o) {
+    o = o || {};
+    const n = (v, d) => { const x = parseFloat(v); return Number.isFinite(x) && x >= 0 ? x : d; };
+    const d = BREAK_DEFAULTS;
+    const lineMinS = n(o.lineBreakMin, d.lineMinS);
+    const everyMin = Math.max(1, Math.round(n(o.longEveryMin, d.everyMin)));
+    const longMinS = n(o.longPauseMin, d.longMinS);
+    const punctMinS = n(o.punctPauseMin, d.punctMinS);
+    return {
+      lineMinS,
+      lineMaxS: Math.max(lineMinS, n(o.lineBreakMax, d.lineMaxS)),
+      lineFullWords: Math.max(1, Math.round(n(o.lineBreakFullWords, d.lineFullWords))),
+      everyMin,
+      everyMax: Math.max(everyMin, Math.round(n(o.longEveryMax, d.everyMax))),
+      longMinS,
+      longMaxS: Math.max(longMinS, n(o.longPauseMax, d.longMaxS)),
+      punctMinS,
+      punctMaxS: Math.max(punctMinS, n(o.punctPauseMax, d.punctMaxS)),
+    };
+  }
+
+  // Line-break wait scales with the length of the last sentence typed before
+  // the break: short sentence -> min, sentence of `lineFullWords`+ words -> max,
+  // with a little jitter, always kept inside [min, max].
+  function lineBreakPauseMs(textSinceLastBreak) {
+    const sentences = textSinceLastBreak.trim().split(/(?<=[.!?\u2026])\s+/).filter(Boolean);
+    const last = sentences.length ? sentences[sentences.length - 1] : '';
+    const words = last.split(/\s+/).filter(Boolean).length;
+    const minMs = brk.lineMinS * 1000;
+    const maxMs = brk.lineMaxS * 1000;
+    const ratio = Math.min(words, brk.lineFullWords) / brk.lineFullWords;
+    const base = minMs + (maxMs - minMs) * ratio;
+    const jitter = (Math.random() * 2 - 1) * Math.min(300, (maxMs - minMs) * 0.15);
+    const ms = Math.round(Math.min(maxMs, Math.max(minMs, base + jitter)));
+    return { ms, words };
+  }
+
   function randInt(min, max) {
     return Math.floor(Math.random() * (max - min + 1)) + min;
   }
@@ -225,7 +313,7 @@
   async function postCharDelay(ch, charDelay) {
     await sleep(randInt(charDelay.min, charDelay.max));
     if (ch === ',' || ch === '.') {
-      await sleep(randInt(500, 1200));
+      await sleep(randInt(Math.round(brk.punctMinS * 1000), Math.round(brk.punctMaxS * 1000)));
     }
   }
 
@@ -320,6 +408,7 @@
       ctrlBackspaceChance, // only used when deletionMode === 'mixed'
       keyboardMode,         // 'us' | 'es'
     } = options;
+    brk = readBreakOptions(options);
 
     const text = keyboardMode === 'us' ? transliterateForKeyboard(rawText) : rawText;
 
@@ -344,8 +433,24 @@
       ctrlBackspaceCorrections: 0, backspaceOnlyCorrections: 0,
     };
 
+    let sinceBreak = ''; // text typed since the last line break
     let wordsSinceRest = 0;
-    let nextRestAt = randInt(5, 7);
+    let nextRestAt = randInt(brk.everyMin, brk.everyMax);
+    statusState.progress = { done: 0, target: nextRestAt };
+
+    // The long pause is only taken at a natural boundary: once the word count
+    // has reached the target, it waits for the next line break or punctuation
+    // symbol (see `endsWithSymbol` / the newline branch below).
+    const endsWithSymbol = (tok) => /[,.;:!?\u2026]["')\]\u201d\u2019]*$/.test(tok);
+    async function takeLongPause() {
+      const longMs = randInt(Math.round(brk.longMinS * 1000), Math.round(brk.longMaxS * 1000));
+      statusState.lastLong = { words: wordsSinceRest, ms: longMs };
+      await pauseFor('word', longMs);
+      wordsSinceRest = 0;
+      nextRestAt = randInt(brk.everyMin, brk.everyMax);
+      statusState.progress = { done: 0, target: nextRestAt };
+      publishStatus();
+    }
 
     for (const token of tokens) {
       if (stopRequested) break;
@@ -355,14 +460,27 @@
           if (stopRequested) break;
           await typeChar(el, ch);
           await sleep(randInt(wordDelay.min, wordDelay.max));
+          if (ch === '\n') {
+            const lp = lineBreakPauseMs(sinceBreak); // based on the last sentence's length
+            sinceBreak = '';
+            if (wordsSinceRest >= nextRestAt && !stopRequested) {
+              await takeLongPause(); // target reached -> long pause at this line break
+            } else if (!stopRequested) {
+              statusState.lastLine = { words: lp.words, ms: lp.ms };
+              await pauseFor('line', lp.ms);
+            }
+          } else {
+            sinceBreak += ch;
+          }
         }
       } else {
         await typeWordWithCorrection(el, token, mistakeProb, charDelay, deletionMode, ctrlBackspaceChance, stats);
+        sinceBreak += token;
         wordsSinceRest++;
-        if (wordsSinceRest >= nextRestAt && !stopRequested) {
-          await sleep(randInt(500, 1200)); // periodic pause, as if pausing to think
-          wordsSinceRest = 0;
-          nextRestAt = randInt(5, 7);
+        statusState.progress = { done: wordsSinceRest, target: nextRestAt };
+        publishStatus();
+        if (wordsSinceRest >= nextRestAt && !stopRequested && endsWithSymbol(token)) {
+          await takeLongPause(); // target reached -> pause at this punctuation symbol
         }
       }
     }
@@ -400,10 +518,12 @@
   async function runTyping(rawText, options) {
     isTyping = true;
     updateButtonLabel();
+    startStatus();
     try {
       return await runTypingInner(rawText, options);
     } finally {
       isTyping = false;
+      endStatus();
       updateButtonLabel();
       if (currentField && document.activeElement !== currentField) hideButton();
     }
@@ -429,18 +549,27 @@
 
   function buildOptions(st) {
     const num = (v, d) => { const n = parseFloat(v); return Number.isFinite(n) ? n : d; };
-    const charDelayMin = num(st.charDelayMin, 120);
-    const wordDelayMin = num(st.wordDelayMin, 150);
+    const charDelayMin = num(st.charDelayMin, 70);
+    const wordDelayMin = num(st.wordDelayMin, 120);
     return {
       accuracy: num(st.accuracy, 95),
       tolerance: num(st.tolerance, 1),
       charDelayMin,
-      charDelayMax: Math.max(charDelayMin, num(st.charDelayMax, 180)),
+      charDelayMax: Math.max(charDelayMin, num(st.charDelayMax, 120)),
       wordDelayMin,
-      wordDelayMax: Math.max(wordDelayMin, num(st.wordDelayMax, 240)),
+      wordDelayMax: Math.max(wordDelayMin, num(st.wordDelayMax, 200)),
       deletionMode: st.deletionMode || 'mixed',
       ctrlBackspaceChance: num(st.ctrlBackspaceChance, 50),
       keyboardMode: st.keyboardMode || 'us',
+      lineBreakMin: st.lineBreakMin,
+      lineBreakMax: st.lineBreakMax,
+      lineBreakFullWords: st.lineBreakFullWords,
+      longEveryMin: st.longEveryMin,
+      longEveryMax: st.longEveryMax,
+      longPauseMin: st.longPauseMin,
+      longPauseMax: st.longPauseMax,
+      punctPauseMin: st.punctPauseMin,
+      punctPauseMax: st.punctPauseMax,
     };
   }
 
@@ -456,6 +585,8 @@
       'box-shadow:0 2px 6px rgba(0,0,0,.3);}' +
       'button:hover{background:#2f49b8}' +
       'button.stop{background:#d93025}' +
+      '.lamp{display:inline-block;width:8px;height:8px;border-radius:50%;background:#fff;margin-right:6px;animation:blink 1s step-end infinite}' +
+      '@keyframes blink{50%{opacity:.15}}' +
       '</style><button type="button">\u2328 Type</button>';
     btnEl = root.querySelector('button');
     // Keep focus in the field when the button is pressed.
@@ -466,7 +597,7 @@
 
   function updateButtonLabel() {
     if (!btnEl) return;
-    btnEl.textContent = isTyping ? '\u25A0 Stop' : '\u2328 Type';
+    btnEl.innerHTML = isTyping ? '<span class="lamp"></span>Stop' : '\u2328 Type';
     btnEl.classList.toggle('stop', isTyping);
     positionButton();
   }

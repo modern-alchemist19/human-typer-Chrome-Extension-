@@ -91,6 +91,49 @@
     min-height: 34px;
     white-space: pre-line;
   }
+  .header {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 10px;
+  }
+  .header h1 { margin: 0; }
+  #pasteBtn {
+    flex: none;
+    padding: 4px 8px;
+    font-size: 12px;
+    background: #e4e6eb;
+    color: #1c1e21;
+  }
+  #pasteBtn:hover { background: #d8dbe0; }
+  .lamp-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: 10px;
+    font-size: 12px;
+    color: #444;
+  }
+  .lamp {
+    flex: none;
+    width: 12px;
+    height: 12px;
+    border-radius: 50%;
+    background: #c4c8cf;
+  }
+  .lamp.typing { background: #2ecc40; box-shadow: 0 0 6px #2ecc40; }
+  .lamp.pause  { background: #ffb020; box-shadow: 0 0 6px #ffb020; }
+  .pause-info {
+    margin-top: 8px;
+    padding: 6px 8px;
+    background: #fff;
+    border: 1px solid #ccd0d5;
+    border-radius: 6px;
+    font-size: 11px;
+    color: #555;
+    line-height: 1.6;
+  }
+  .pause-info b { color: #1c1e21; font-weight: 600; }
   .hint {
     font-size: 11px;
     color: #888;
@@ -99,7 +142,10 @@
 </style>
 </head>
 <body>
-  <h1>Human Typing Emulator</h1>
+  <div class="header">
+    <button id="pasteBtn" title="Paste clipboard text into the box below">📋 Paste</button>
+    <h1>Human Typing Emulator</h1>
+  </div>
   <textarea id="text" placeholder="Paste the text you want typed into the page's focused field..."></textarea>
 
   <div class="section-label">Language / keyboard</div>
@@ -143,6 +189,92 @@
     </div>
   </div>
 
+  <div class="section-label">Timing</div>
+  <div class="row">
+    <div>
+      <label>Keystroke delay min (ms)</label>
+      <input type="number" id="charDelayMin" value="70" min="1" max="2000" step="5">
+    </div>
+    <div>
+      <label>Keystroke delay max (ms)</label>
+      <input type="number" id="charDelayMax" value="120" min="1" max="3000" step="5">
+    </div>
+  </div>
+  <div class="row">
+    <div>
+      <label>Word-gap delay min (ms)</label>
+      <input type="number" id="wordDelayMin" value="120" min="1" max="3000" step="5">
+    </div>
+    <div>
+      <label>Word-gap delay max (ms)</label>
+      <input type="number" id="wordDelayMax" value="200" min="1" max="4000" step="5">
+    </div>
+  </div>
+
+  <div class="lamp-row"><span id="lamp" class="lamp"></span><span id="lampText">Idle</span></div>
+
+  <div class="buttons">
+    <button id="startBtn">Start Typing</button>
+    <button id="stopBtn">Stop</button>
+  </div>
+
+  <div class="hint">Click into the text field on the page first (so it's focused), then hit Start. The panel stays open so you can watch progress and hit Stop.</div>
+  <div class="pause-info">
+    <div>Line-break pause: <b id="infoLine">—</b></div>
+    <div>Long pause: <b id="infoLong">—</b></div>
+    <div>Next long pause: <b id="infoNext">—</b></div>
+  </div>
+  <div id="status"></div>
+
+  <div class="section-label">Breaks (pauses)</div>
+  <div class="row">
+    <div>
+      <label>Line-break wait min (s)</label>
+      <input type="number" id="lineBreakMin" value="0.5" min="0" max="600" step="0.1">
+    </div>
+    <div>
+      <label>Line-break wait max (s)</label>
+      <input type="number" id="lineBreakMax" value="3" min="0" max="600" step="0.1">
+    </div>
+  </div>
+  <div class="row">
+    <div>
+      <label>Max wait reached at (words in last sentence)</label>
+      <input type="number" id="lineBreakFullWords" value="25" min="1" max="500" step="1">
+    </div>
+  </div>
+  <div class="row">
+    <div>
+      <label>Long pause every min (words)</label>
+      <input type="number" id="longEveryMin" value="25" min="1" max="1000" step="1">
+    </div>
+    <div>
+      <label>Long pause every max (words)</label>
+      <input type="number" id="longEveryMax" value="40" min="1" max="1000" step="1">
+    </div>
+  </div>
+  <div class="row">
+    <div>
+      <label>Long pause length min (s)</label>
+      <input type="number" id="longPauseMin" value="1" min="0" max="3600" step="0.5">
+    </div>
+    <div>
+      <label>Long pause length max (s)</label>
+      <input type="number" id="longPauseMax" value="30" min="0" max="3600" step="0.5">
+    </div>
+  </div>
+  <div class="row">
+    <div>
+      <label>Comma/period pause min (s)</label>
+      <input type="number" id="punctPauseMin" value="0.5" min="0" max="60" step="0.1">
+    </div>
+    <div>
+      <label>Comma/period pause max (s)</label>
+      <input type="number" id="punctPauseMax" value="1.2" min="0" max="60" step="0.1">
+    </div>
+  </div>
+  <div class="hint">Line-break wait grows from min to max with the length of the last sentence. Set a pause's min and max to 0 to turn it off.</div>
+
   <div class="section-label">On-page button</div>
   <div class="row">
     <div>
@@ -152,37 +284,6 @@
       </label>
     </div>
   </div>
-
-  <div class="section-label">Timing</div>
-  <div class="row">
-    <div>
-      <label>Keystroke delay min (ms)</label>
-      <input type="number" id="charDelayMin" value="120" min="1" max="2000" step="5">
-    </div>
-    <div>
-      <label>Keystroke delay max (ms)</label>
-      <input type="number" id="charDelayMax" value="180" min="1" max="3000" step="5">
-    </div>
-  </div>
-  <div class="row">
-    <div>
-      <label>Word-gap delay min (ms)</label>
-      <input type="number" id="wordDelayMin" value="150" min="1" max="3000" step="5">
-    </div>
-    <div>
-      <label>Word-gap delay max (ms)</label>
-      <input type="number" id="wordDelayMax" value="240" min="1" max="4000" step="5">
-    </div>
-  </div>
-
-  <div class="buttons">
-    <button id="startBtn">Start Typing</button>
-    <button id="stopBtn">Stop</button>
-  </div>
-
-  <div class="hint">Click into the text field on the page first (so it's focused), then hit Start. The panel stays open so you can watch progress and hit Stop.</div>
-  <div id="status"></div>
-
   <script src="popup.js"></script>
 </body>
 </html>

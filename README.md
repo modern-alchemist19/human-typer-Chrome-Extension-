@@ -50,20 +50,27 @@ reports this first-attempt accuracy after each run.
 ## Timing
 
 - **Keystroke delay**: the pause between every individual keystroke.
-  Default **120–180 ms**.
+  Default **70–120 ms**.
 - **Word-gap delay**: the (longer) pause specifically at the space/newline
-  between words. Default **150–240 ms**.
-- **Periodic pause**: after every 5–7 words, an extra **0.5–1.2 s** pause,
-  as if pausing to think or glance at the source text. Both the word count
-  and pause length are re-randomized each time.
+  between words. Default **120–200 ms**.
+- **Periodic (long) pause**: once 25–40 words have been typed (re-randomized
+  each time), a long **5–30 s** pause is taken at the next natural boundary —
+  the next line break or punctuation symbol (`, . ; : ! ?` and `…`). If the
+  count is already past the target, it simply waits for that boundary. At a
+  line break the long pause replaces the shorter line-break wait. Stop
+  interrupts it instantly.
+- **Line-break wait**: after every line break, an extra wait of **0.5–3 s**
+  that scales with the length of the last sentence typed before the break
+  (very short ≈ 0.5 s, 25+ words ≈ 3 s, small random jitter).
 - **Punctuation pause**: right after typing a comma or period, an extra
   **0.5–1.2 s** pause, mimicking the brief beat most people take there.
 - **Startup delay**: a fixed 400 ms pause after clicking Start, before the
   first keystroke — gives the popup time to fully close so typing never
   visibly starts while it's still on screen.
 
-Keystroke and word-gap delays are configurable in the popup; the periodic
-pause is fixed at 5–7 words / 0.5–1.2 s.
+Every pause above is adjustable in the side panel's **Breaks (pauses)**
+section (the numbers shown here are the defaults). Set a pause's min and max
+to 0 to turn it off.
 
 ## Persistence
 
