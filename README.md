@@ -57,7 +57,8 @@ reports this first-attempt accuracy after each run.
   each time), a long **5–30 s** pause is taken at the next natural boundary —
   the next line break or punctuation symbol (`, . ; : ! ?` and `…`). If the
   count is already past the target, it simply waits for that boundary. At a
-  line break the long pause replaces the shorter line-break wait. Stop
+  line break the line break is typed first, then the long pause is taken
+  (it replaces the shorter line-break wait). Stop
   interrupts it instantly.
 - **Line-break wait**: after every line break, an extra wait of **0.5–3 s**
   that scales with the length of the last sentence typed before the break
@@ -94,8 +95,12 @@ reopening the browser.
 2. Click the extension icon.
 3. Paste your text, pick keyboard layout, deletion style, accuracy, and
    timing.
-4. Click **Start Typing**. You can close the popup — typing continues on
-   the page. Click **Stop** at any time to cancel mid-way.
+4. Click **Start Typing**. Typing continues on the page; the side panel stays
+   open. Press **Pause** at any time, edit any settings (accuracy, delays,
+   breaks, deletion style…), then press **Resume** — the new values apply from
+   the next word on. While paused, a small **Cancel** button ends the run.
+   (The text and keyboard layout are fixed for a run.) The on-page button
+   works the same way: Type → Pause → Resume (✕ cancels).
 
 ## Notes & limitations
 

@@ -78,9 +78,27 @@
   }
 
   let stopRequested = false;
+  let paused = false;        // true while the run is paused (Pause button)
+  let liveApply = null;      // set during a run; applies fresh settings on Resume
 
-  function sleep(ms) {
-    return new Promise((resolve) => setTimeout(resolve, ms));
+  const rawSleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+  // Pause-aware sleep: the countdown only advances while not paused, and
+  // Cancel ends it early. (Wall-clock based so background-tab timer
+  // throttling can't stretch it.)
+  async function sleep(ms) {
+    let remaining = ms;
+    let last = Date.now();
+    while (remaining > 0 && !stopRequested) {
+      await rawSleep(Math.min(100, remaining));
+      const now = Date.now();
+      if (!paused) remaining -= now - last;
+      last = now;
+    }
+  }
+
+  async function waitIfPaused() {
+    while (paused && !stopRequested) await rawSleep(100);
   }
 
   // ---- Live status (read by the side panel to drive the blinking lamp) ----
@@ -115,12 +133,17 @@
     statusState.running = false;
     setPhase('idle');
   }
-  // Long pause that Stop can interrupt immediately.
+  // Break that Cancel can interrupt immediately and that freezes while paused.
   async function pauseFor(phase, ms) {
     setPhase(phase, ms);
-    const end = Date.now() + ms;
-    while (!stopRequested && Date.now() < end) {
-      await sleep(Math.min(200, Math.max(0, end - Date.now())));
+    let remaining = ms;
+    let last = Date.now();
+    while (!stopRequested && remaining > 0) {
+      await rawSleep(Math.min(200, remaining));
+      const now = Date.now();
+      if (!paused) remaining -= now - last;
+      last = now;
+      statusState.until = now + Math.max(0, remaining);
     }
     if (!stopRequested) setPhase('typing');
   }
@@ -240,6 +263,8 @@
   // field, dispatched as a single Ctrl+Backspace-style event (rather than
   // one Backspace per character) to mimic the "delete whole word" shortcut.
   async function deleteWordLikeCtrlBackspace(el, charCount) {
+    await waitIfPaused();
+    if (stopRequested) return;
     const init = keyEventInit('Backspace', { key: 'Backspace', code: 'Backspace', ctrlKey: true });
     el.dispatchEvent(new KeyboardEvent('keydown', init));
 
@@ -260,6 +285,8 @@
   // repeatedly by backspace-only correction mode, one keystroke at a time,
   // with normal inter-keystroke delay between each).
   async function backspaceOneChar(el) {
+    await waitIfPaused();
+    if (stopRequested) return;
     const init = keyEventInit('Backspace', { key: 'Backspace', code: 'Backspace' });
     el.dispatchEvent(new KeyboardEvent('keydown', init));
 
@@ -282,6 +309,8 @@
   }
 
   async function typeChar(el, char) {
+    await waitIfPaused();
+    if (stopRequested) return;
     const init = keyEventInit(char);
     el.dispatchEvent(new KeyboardEvent('keydown', init));
     el.dispatchEvent(new KeyboardEvent('keypress', init));
@@ -400,7 +429,7 @@
     await sleep(150);
     if (stopRequested) return { stopped: true };
 
-    const {
+    let {
       accuracy, tolerance,
       charDelayMin, charDelayMax,
       wordDelayMin, wordDelayMax,
@@ -416,11 +445,11 @@
     // (before self-correction) — not the accuracy of the final text, since
     // every word gets corrected until right, so the output always matches
     // your source text exactly.
-    const chosenAccuracy = Math.min(
-      100,
-      Math.max(0, accuracy + (Math.random() * 2 - 1) * tolerance)
-    );
-    const mistakeProb = Math.max(0, 100 - chosenAccuracy) / 100;
+    const computeMistakeProb = (acc, tol) => {
+      const chosen = Math.min(100, Math.max(0, acc + (Math.random() * 2 - 1) * tol));
+      return Math.max(0, 100 - chosen) / 100;
+    };
+    let mistakeProb = computeMistakeProb(accuracy, tolerance);
 
     const charDelay = { min: charDelayMin, max: charDelayMax };
     const wordDelay = { min: wordDelayMin, max: wordDelayMax };
@@ -452,7 +481,26 @@
       publishStatus();
     }
 
-    for (const token of tokens) {
+    // Called on Resume: picks up whatever settings are in the panel now.
+    // (Text and keyboard layout are fixed for the run; everything else applies.)
+    liveApply = (o) => {
+      const oldEvery = [brk.everyMin, brk.everyMax];
+      mistakeProb = computeMistakeProb(o.accuracy, o.tolerance);
+      charDelay.min = o.charDelayMin; charDelay.max = o.charDelayMax;
+      wordDelay.min = o.wordDelayMin; wordDelay.max = o.wordDelayMax;
+      deletionMode = o.deletionMode;
+      ctrlBackspaceChance = o.ctrlBackspaceChance;
+      brk = readBreakOptions(o);
+      if (brk.everyMin !== oldEvery[0] || brk.everyMax !== oldEvery[1]) {
+        nextRestAt = randInt(brk.everyMin, brk.everyMax);
+        statusState.progress = { done: wordsSinceRest, target: nextRestAt };
+      }
+      try { el.focus({ preventScroll: true }); } catch (e) { /* ignore */ }
+    };
+
+    for (let ti = 0; ti < tokens.length; ti++) {
+      const token = tokens[ti];
+      const nextToken = tokens[ti + 1];
       if (stopRequested) break;
       if (/^\s+$/.test(token)) {
         // Whitespace between words gets the (longer) word-boundary delay.
@@ -479,7 +527,10 @@
         wordsSinceRest++;
         statusState.progress = { done: wordsSinceRest, target: nextRestAt };
         publishStatus();
-        if (wordsSinceRest >= nextRestAt && !stopRequested && endsWithSymbol(token)) {
+        // If a line break comes right after this word, don't pause yet: the break is
+        // inserted first and the long pause is taken after it (newline branch below).
+        const breakFollows = !!nextToken && nextToken.includes('\n');
+        if (wordsSinceRest >= nextRestAt && !stopRequested && endsWithSymbol(token) && !breakFollows) {
           await takeLongPause(); // target reached -> pause at this punctuation symbol
         }
       }
@@ -517,16 +568,48 @@
 
   async function runTyping(rawText, options) {
     isTyping = true;
+    paused = false;
+    statusState.paused = false;
     updateButtonLabel();
     startStatus();
     try {
       return await runTypingInner(rawText, options);
     } finally {
       isTyping = false;
+      paused = false;
+      statusState.paused = false;
+      liveApply = null;
       endStatus();
       updateButtonLabel();
       if (currentField && document.activeElement !== currentField) hideButton();
     }
+  }
+
+  // ---- Pause / Resume / Cancel ----
+  function pauseTyping() {
+    if (!statusState.running || paused) return false;
+    paused = true;
+    statusState.paused = true;
+    publishStatus();
+    updateButtonLabel();
+    return true;
+  }
+  function resumeTyping(options) {
+    if (!paused) return false;
+    if (options && liveApply) liveApply(options);
+    paused = false;
+    statusState.paused = false;
+    publishStatus();
+    updateButtonLabel();
+    return true;
+  }
+  function cancelTyping() {
+    const wasRunning = !!statusState.running;
+    stopRequested = true;
+    paused = false;
+    statusState.paused = false;
+    publishStatus();
+    return wasRunning;
   }
 
   function isLineOrTextarea(el) {
@@ -573,6 +656,8 @@
     };
   }
 
+  let cancelEl = null;
+
   function ensureButton() {
     if (btnHost) return;
     btnHost = document.createElement('div');
@@ -580,25 +665,42 @@
     const root = btnHost.attachShadow({ mode: 'open' });
     root.innerHTML =
       '<style>' +
-      'button{font:600 12px -apple-system,"Segoe UI",Roboto,sans-serif;background:#3c5adc;color:#fff;' +
-      'border:none;border-radius:999px;padding:4px 10px;cursor:pointer;white-space:nowrap;' +
+      '.wrap{display:flex;gap:4px;align-items:center}' +
+      'button{font:600 12px -apple-system,"Segoe UI",Roboto,sans-serif;color:#fff;border:none;' +
+      'border-radius:999px;padding:4px 10px;cursor:pointer;white-space:nowrap;' +
       'box-shadow:0 2px 6px rgba(0,0,0,.3);}' +
-      'button:hover{background:#2f49b8}' +
-      'button.stop{background:#d93025}' +
+      '#main{background:#3c5adc}#main:hover{background:#2f49b8}' +
+      '#main.pause{background:#d98c00}#main.resume{background:#1e8e3e}' +
+      '#cancel{background:#d93025;padding:4px 8px}' +
       '.lamp{display:inline-block;width:8px;height:8px;border-radius:50%;background:#fff;margin-right:6px;animation:blink 1s step-end infinite}' +
       '@keyframes blink{50%{opacity:.15}}' +
-      '</style><button type="button">\u2328 Type</button>';
-    btnEl = root.querySelector('button');
-    // Keep focus in the field when the button is pressed.
+      '</style><div class="wrap"><button id="main" type="button">\u2328 Type</button>' +
+      '<button id="cancel" type="button" title="Cancel this run" hidden>\u2715</button></div>';
+    btnEl = root.querySelector('#main');
+    cancelEl = root.querySelector('#cancel');
+    // Keep focus in the field when a button is pressed.
     btnEl.addEventListener('mousedown', (e) => e.preventDefault());
+    cancelEl.addEventListener('mousedown', (e) => e.preventDefault());
     btnEl.addEventListener('click', onButtonClick);
+    cancelEl.addEventListener('click', () => cancelTyping());
     document.documentElement.appendChild(btnHost);
   }
 
   function updateButtonLabel() {
     if (!btnEl) return;
-    btnEl.innerHTML = isTyping ? '<span class="lamp"></span>Stop' : '\u2328 Type';
-    btnEl.classList.toggle('stop', isTyping);
+    if (!isTyping) {
+      btnEl.innerHTML = '\u2328 Type';
+      btnEl.className = '';
+      cancelEl.hidden = true;
+    } else if (paused) {
+      btnEl.innerHTML = '\u25B6 Resume';
+      btnEl.className = 'resume';
+      cancelEl.hidden = false;
+    } else {
+      btnEl.innerHTML = '<span class="lamp"></span>Pause';
+      btnEl.className = 'pause';
+      cancelEl.hidden = true;
+    }
     positionButton();
   }
 
@@ -635,7 +737,12 @@
 
   function onButtonClick() {
     if (isTyping) {
-      stopRequested = true;
+      if (paused) {
+        // Resume using whatever settings are currently saved in the side panel.
+        readSavedState((st) => resumeTyping(buildOptions(st)));
+      } else {
+        pauseTyping();
+      }
       return;
     }
     readSavedState((st) => {
@@ -673,9 +780,16 @@
       runTyping(msg.text, msg.options).then(sendResponse);
       return true; // async response
     }
+    if (msg.action === 'pauseTyping') {
+      sendResponse({ ok: pauseTyping() });
+      return true;
+    }
+    if (msg.action === 'resumeTyping') {
+      sendResponse({ ok: resumeTyping(msg.options) });
+      return true;
+    }
     if (msg.action === 'stopTyping') {
-      stopRequested = true;
-      sendResponse({ stopped: true });
+      sendResponse({ ok: cancelTyping(), stopped: true });
       return true;
     }
   });

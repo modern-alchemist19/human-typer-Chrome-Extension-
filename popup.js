@@ -1,6 +1,7 @@
 const statusEl = document.getElementById('status');
 const startBtn = document.getElementById('startBtn');
-const stopBtn = document.getElementById('stopBtn');
+const pauseBtn = document.getElementById('pauseBtn');
+const cancelBtn = document.getElementById('cancelBtn');
 
 const STORAGE_KEY = 'humanTyperState';
 let typingTabId = null; // tab the current run was started on
@@ -112,13 +113,9 @@ function loadLastResult() {
   });
 }
 
-startBtn.addEventListener('click', async () => {
-  const text = document.getElementById('text').value;
-  if (!text) {
-    setStatus('Enter some text first.');
-    return;
-  }
-
+// Reads every setting from the panel into one options object
+// (used by Start and by Resume, so Resume picks up edited values).
+function collectOptions() {
   const accuracy = parseFloat(document.getElementById('accuracy').value) || 95;
   const tolerance = parseFloat(document.getElementById('tolerance').value) || 0;
 
@@ -153,6 +150,24 @@ startBtn.addEventListener('click', async () => {
     punctPauseMax: Math.max(punctPauseMin, num('punctPauseMax', 1.2)),
   };
 
+  return {
+    accuracy, tolerance,
+    charDelayMin, charDelayMax,
+    wordDelayMin, wordDelayMax,
+    deletionMode, ctrlBackspaceChance, keyboardMode,
+    ...breakOptions,
+  };
+}
+
+startBtn.addEventListener('click', async () => {
+  const text = document.getElementById('text').value;
+  if (!text) {
+    setStatus('Enter some text first.');
+    return;
+  }
+
+  const options = collectOptions();
+
   saveState();
 
   const tab = await getActiveTab();
@@ -175,37 +190,52 @@ startBtn.addEventListener('click', async () => {
 
   typingTabId = tab.id;
   startBtn.disabled = true;
-  setStatus('Typing... (click Stop to cancel)');
+  setStatus('Typing... (press Pause to change settings mid-run)');
 
   chrome.tabs.sendMessage(
     tab.id,
     {
       action: 'startTyping',
       text,
-      options: {
-        accuracy, tolerance,
-        charDelayMin, charDelayMax,
-        wordDelayMin, wordDelayMax,
-        deletionMode, ctrlBackspaceChance, keyboardMode,
-        ...breakOptions,
-      }
+      options,
     }
   );
 
 });
 
-stopBtn.addEventListener('click', async () => {
-  let tabId = typingTabId;
-  if (tabId == null) {
-    const tab = await getActiveTab();
-    if (!tab || !tab.id) return;
-    tabId = tab.id;
+// Sends a message to the tab that is actually running; returns the first
+// tab's reply that reports ok (the run's own tab, else the active tab).
+async function sendToTypingTab(message) {
+  const ids = [];
+  if (typingTabId != null) ids.push(typingTabId);
+  const active = await getActiveTab();
+  if (active && active.id != null && !ids.includes(active.id)) ids.push(active.id);
+  for (const id of ids) {
+    const resp = await new Promise((resolve) => {
+      chrome.tabs.sendMessage(id, message, (r) => {
+        if (chrome.runtime.lastError) resolve(null); else resolve(r);
+      });
+    });
+    if (resp && resp.ok) { typingTabId = id; return resp; }
   }
-  chrome.tabs.sendMessage(tabId, { action: 'stopTyping' }, () => {
-    if (chrome.runtime.lastError) { /* content script not present, ignore */ }
-    setStatus('Stopped.');
-    startBtn.disabled = false;
-  });
+  return null;
+}
+
+pauseBtn.addEventListener('click', async () => {
+  if (liveStatus && liveStatus.paused) {
+    saveState();
+    const r = await sendToTypingTab({ action: 'resumeTyping', options: collectOptions() });
+    setStatus(r ? 'Resumed with the current settings.' : 'Nothing to resume.');
+  } else {
+    const r = await sendToTypingTab({ action: 'pauseTyping' });
+    setStatus(r ? 'Paused — change any settings, then press Resume.' : 'Nothing is running.');
+  }
+});
+
+cancelBtn.addEventListener('click', async () => {
+  await sendToTypingTab({ action: 'stopTyping' });
+  setStatus('Cancelled.');
+  startBtn.disabled = false;
 });
 
 
@@ -256,15 +286,36 @@ loadLiveStatus();
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.humanTyperStatus) {
     liveStatus = changes.humanTyperStatus.newValue || null;
+    syncPauseControls();
   }
 });
 
+function isFresh() {
+  return !!(liveStatus && liveStatus.running && (Date.now() - liveStatus.updatedAt) < 3500);
+}
+
+// Pause/Resume/Cancel button state follows the live status.
+function syncPauseControls() {
+  const fresh = isFresh();
+  const isPaused = fresh && !!liveStatus.paused;
+  pauseBtn.disabled = !fresh;
+  pauseBtn.textContent = isPaused ? 'Resume' : 'Pause';
+  pauseBtn.classList.toggle('resume', isPaused);
+  cancelBtn.hidden = !isPaused;
+}
+
 setInterval(() => {
-  const fresh = liveStatus && liveStatus.running && (Date.now() - liveStatus.updatedAt) < 3500;
+  const fresh = isFresh();
+  syncPauseControls();
   if (!fresh) {
     lampOn = false;
     lampEl.className = 'lamp';
     lampTextEl.textContent = 'Idle';
+    return;
+  }
+  if (liveStatus.paused) {
+    lampEl.className = 'lamp pause'; // steady amber, no blinking
+    lampTextEl.textContent = 'Paused — change settings, then press Resume';
     return;
   }
   lampOn = !lampOn; // the "click" — toggles every 500 ms
